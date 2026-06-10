@@ -57,6 +57,25 @@ class TestBuildContext:
         assert "## Knowledge Base Index" in context
         assert "## Recent Daily Log" in context
 
+    def test_knowledge_articles_listed(self, dirs):
+        knowledge, daily = dirs
+        (knowledge / "concepts").mkdir()
+        (knowledge / "concepts" / "foo.md").write_text("foo")
+        (knowledge / "connections").mkdir()
+        (knowledge / "connections" / "bar.md").write_text("bar")
+        (knowledge / "index.md").write_text("index")
+        (knowledge / "log.md").write_text("log")
+        context = build_context(knowledge, daily)
+        assert "## Knowledge Articles (2 files)" in context
+        assert "concepts/foo.md" in context
+        assert "connections/bar.md" in context
+        assert "log.md" not in context.split("## Knowledge Articles")[1].split("##")[0]
+
+    def test_no_article_list_when_empty(self, dirs):
+        knowledge, daily = dirs
+        context = build_context(knowledge, daily)
+        assert "## Knowledge Articles" not in context
+
     def test_context_within_char_limit(self, dirs):
         from llm_memory.session_start import MAX_CONTEXT_CHARS
         knowledge, daily = dirs

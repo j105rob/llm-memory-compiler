@@ -23,6 +23,16 @@ def build_context(knowledge_dir: Path, daily_dir: Path) -> str:
     else:
         parts.append("## Knowledge Base Index\n\n(empty - no articles compiled yet)")
 
+    article_files = sorted(
+        p for p in knowledge_dir.rglob("*.md")
+        if p.name != "index.md" and p.parent != knowledge_dir
+    ) if knowledge_dir.exists() else []
+    if article_files:
+        file_list = "\n".join(
+            f"- {p.relative_to(knowledge_dir)}" for p in article_files
+        )
+        parts.append(f"## Knowledge Articles ({len(article_files)} files)\n\n{file_list}")
+
     recent_log = _get_recent_log(daily_dir, today)
     parts.append(f"## Recent Daily Log\n\n{recent_log}")
 
