@@ -137,6 +137,145 @@ Read the daily log above and compile it into wiki articles following the schema 
     return cost
 
 
+def _spec_hash(feature_dir: Path) -> str:
+    """Return a combined hash of all readable files in a spec feature directory."""
+    import hashlib as _hl
+    h = _hl.sha256()
+    for path in sorted(feature_dir.rglob("*")):
+        if path.is_file():
+            h.update(path.name.encode())
+            h.update(path.read_bytes())
+    return h.hexdigest()[:16]
+
+
+async def compile_spec(feature_dir: Path, state: dict) -> float:
+    """Compile a Speckit feature directory into knowledge articles. Returns API cost."""
+    from llm_memory.providers import get_provider
+
+    schema = AGENTS_FILE.read_text(encoding="utf-8")
+    wiki_index = read_wiki_index()
+
+    existing_articles_context = ""
+    existing = {}
+    for article_path in list_wiki_articles():
+        rel = article_path.relative_to(KNOWLEDGE_DIR)
+        existing[str(rel)] = article_path.read_text(encoding="utf-8")
+
+    if existing:
+        parts = []
+        for rel_path, content in existing.items():
+            parts.append(f"### {rel_path}\n```markdown\n{content}\n```")
+        existing_articles_context = "\n\n".join(parts)
+
+    # Gather spec artifacts
+    spec_parts: list[str] = []
+    for fname in ("spec.md", "plan.md", "tasks.md", "research.md"):
+        p = feature_dir / fname
+        if p.exists():
+            spec_parts.append(f"### {fname}\n\n{p.read_text(encoding='utf-8')}")
+    contracts_dir = feature_dir / "contracts"
+    if contracts_dir.exists():
+        for cp in sorted(contracts_dir.rglob("*.md")):
+            spec_parts.append(
+                f"### contracts/{cp.relative_to(contracts_dir)}\n\n{cp.read_text(encoding='utf-8')}"
+            )
+    spec_content = "\n\n---\n\n".join(spec_parts)
+
+    timestamp = now_iso()
+    source_ref = f"specs/{feature_dir.name}"
+
+    prompt = f"""You are a knowledge compiler. Your job is to read a Speckit feature specification
+and extract the key technical decisions, architecture choices, and design patterns into
+structured wiki knowledge articles.
+
+## Schema (AGENTS.md)
+
+{schema}
+
+## Current Wiki Index
+
+{wiki_index}
+
+## Existing Wiki Articles
+
+{existing_articles_context if existing_articles_context else "(No existing articles yet)"}
+
+## Spec Artifacts to Compile
+
+**Feature:** {feature_dir.name}
+
+{spec_content}
+
+## Your Task
+
+Read the specification artifacts above and compile them into wiki articles following the schema exactly.
+Focus on decisions, constraints, patterns, and architecture choices — not on task checklists or
+implementation steps that belong only in the spec.
+
+### Rules:
+
+1. **Extract key decisions** - Identify 2-5 distinct concepts worth their own article
+2. **Create concept articles** in `knowledge/concepts/` - One .md file per concept
+   - Use the exact article format from AGENTS.md (YAML frontmatter + sections)
+   - Include `sources:` in frontmatter pointing to `{source_ref}`
+   - Use `[[concepts/slug]]` wikilinks to link to related concepts
+   - Write in encyclopedia style - neutral, comprehensive
+3. **Create connection articles** in `knowledge/connections/` if the spec reveals non-obvious
+   relationships between 2+ components or systems
+4. **Update existing articles** if this spec adds new information to concepts already in the wiki
+   - Read the existing article, add the new information, add the source to frontmatter
+5. **Update knowledge/index.md** - Add new entries to the table
+   - Each entry: `| [[path/slug]] | One-line summary | {source_ref} | {timestamp[:10]} |`
+6. **Append to knowledge/log.md** - Add a timestamped entry:
+   ```
+   ## [{timestamp}] compile | {source_ref}
+   - Source: {source_ref}
+   - Articles created: [[concepts/x]], [[concepts/y]]
+   - Articles updated: [[concepts/z]] (if any)
+   ```
+
+### File paths:
+- Write concept articles to: {CONCEPTS_DIR}
+- Write connection articles to: {CONNECTIONS_DIR}
+- Update index at: {KNOWLEDGE_DIR / 'index.md'}
+- Append log at: {KNOWLEDGE_DIR / 'log.md'}
+
+### Quality standards:
+- Every article must have complete YAML frontmatter
+- Every article must link to at least 2 other articles via [[wikilinks]]
+- Key Points section should have 3-5 bullet points
+- Details section should have 2+ paragraphs
+- Related Concepts section should have 2+ entries
+- Sources section should cite the spec with the specific decision or pattern extracted
+"""
+
+    cost = 0.0
+    provider = get_provider()
+
+    try:
+        _, cost = await provider.call(
+            prompt,
+            allowed_tools=["Read", "Write", "Edit", "Glob", "Grep"],
+            max_turns=30,
+            cwd=str(ROOT_DIR),
+            use_code_preset=True,
+        )
+        print(f"  Cost: ${cost:.4f}")
+    except Exception as e:
+        print(f"  Error: {e}")
+        return 0.0
+
+    state.setdefault("specs", {})[feature_dir.name] = {
+        "hash": _spec_hash(feature_dir),
+        "compiled_at": now_iso(),
+        "cost_usd": cost,
+    }
+    state["total_cost"] = state.get("total_cost", 0.0) + cost
+    save_state(state)
+
+    return cost
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compile daily logs into knowledge articles")
     parser.add_argument("--all", action="store_true", help="Force recompile all logs")
@@ -167,13 +306,33 @@ def main() -> None:
                 if not prev or prev.get("hash") != file_hash(log_path):
                     to_compile.append(log_path)
 
-    if not to_compile:
-        print("Nothing to compile - all daily logs are up to date.")
+    # ── Spec features ──
+    specs_dir = ROOT_DIR / "specs"
+    specs_to_compile: list[Path] = []
+    if specs_dir.exists():
+        for feature_dir in sorted(specs_dir.iterdir()):
+            if not feature_dir.is_dir() or not (feature_dir / "spec.md").exists():
+                continue
+            if args.all:
+                specs_to_compile.append(feature_dir)
+            else:
+                prev = state.get("specs", {}).get(feature_dir.name, {})
+                if not prev or prev.get("hash") != _spec_hash(feature_dir):
+                    specs_to_compile.append(feature_dir)
+
+    if not to_compile and not specs_to_compile:
+        print("Nothing to compile - all daily logs and specs are up to date.")
         return
 
-    print(f"{'[DRY RUN] ' if args.dry_run else ''}Files to compile ({len(to_compile)}):")
-    for f in to_compile:
-        print(f"  - {f.name}")
+    if to_compile:
+        print(f"{'[DRY RUN] ' if args.dry_run else ''}Daily logs to compile ({len(to_compile)}):")
+        for f in to_compile:
+            print(f"  - {f.name}")
+
+    if specs_to_compile:
+        print(f"{'[DRY RUN] ' if args.dry_run else ''}Specs to compile ({len(specs_to_compile)}):")
+        for d in specs_to_compile:
+            print(f"  - specs/{d.name}")
 
     if args.dry_run:
         return
@@ -182,6 +341,12 @@ def main() -> None:
     for i, log_path in enumerate(to_compile, 1):
         print(f"\n[{i}/{len(to_compile)}] Compiling {log_path.name}...")
         cost = asyncio.run(compile_daily_log(log_path, state))
+        total_cost += cost
+        print("  Done.")
+
+    for i, feature_dir in enumerate(specs_to_compile, 1):
+        print(f"\n[{i}/{len(specs_to_compile)}] Compiling specs/{feature_dir.name}...")
+        cost = asyncio.run(compile_spec(feature_dir, state))
         total_cost += cost
         print("  Done.")
 

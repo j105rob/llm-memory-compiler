@@ -10,30 +10,11 @@ MAX_CONTEXT_CHARS = 20_000
 MAX_LOG_LINES = 30
 
 
-def build_context(knowledge_dir: Path, daily_dir: Path, root: Path | None = None) -> str:
+def build_context(knowledge_dir: Path, daily_dir: Path) -> str:
     parts = []
 
     today = datetime.now(timezone.utc).astimezone()
     parts.append(f"## Today\n{today.strftime('%A, %B %d, %Y')}")
-
-    if root is not None:
-        specs = _get_active_specs(root)
-        if specs:
-            lines = []
-            for s in specs:
-                flags = []
-                if s["has_plan"]:
-                    flags.append("plan")
-                if s["has_tasks"]:
-                    flags.append("tasks")
-                status = f"  [{', '.join(flags)}]" if flags else ""
-                lines.append(f"**{s['name']}** — {s['title']}{status}")
-                if s["excerpt"]:
-                    lines.append(f"  {s['excerpt']}")
-            parts.append(
-                f"## Active Specs ({len(specs)} feature{'s' if len(specs) != 1 else ''})\n\n"
-                + "\n".join(lines)
-            )
 
     index_file = knowledge_dir / "index.md"
     if index_file.exists():
@@ -63,40 +44,6 @@ def build_context(knowledge_dir: Path, daily_dir: Path, root: Path | None = None
     return context
 
 
-def _get_active_specs(root: Path) -> list[dict]:
-    """Return spec summaries from ./specs/<feature>/ directories."""
-    specs_dir = root / "specs"
-    if not specs_dir.exists():
-        return []
-
-    results = []
-    for feature_dir in sorted(specs_dir.iterdir()):
-        if not feature_dir.is_dir():
-            continue
-        spec_file = feature_dir / "spec.md"
-        if not spec_file.exists():
-            continue
-
-        lines = spec_file.read_text(encoding="utf-8").splitlines()
-        title = next(
-            (ln.lstrip("#").strip() for ln in lines if ln.startswith("#")),
-            feature_dir.name,
-        )
-        excerpt = next(
-            (ln.strip() for ln in lines if ln.strip() and not ln.startswith("#")),
-            "",
-        )
-        results.append({
-            "name": feature_dir.name,
-            "title": title,
-            "excerpt": excerpt,
-            "has_plan": (feature_dir / "plan.md").exists(),
-            "has_tasks": (feature_dir / "tasks.md").exists(),
-        })
-
-    return results
-
-
 def _get_recent_log(daily_dir: Path, today: datetime) -> str:
     for offset in range(2):
         date = today - timedelta(days=offset)
@@ -109,9 +56,9 @@ def _get_recent_log(daily_dir: Path, today: datetime) -> str:
 
 
 def main() -> None:
-    from llm_memory.config import DAILY_DIR, KNOWLEDGE_DIR, ROOT_DIR
+    from llm_memory.config import DAILY_DIR, KNOWLEDGE_DIR
 
-    context = build_context(KNOWLEDGE_DIR, DAILY_DIR, ROOT_DIR)
+    context = build_context(KNOWLEDGE_DIR, DAILY_DIR)
 
     output = {
         "hookSpecificOutput": {
