@@ -278,59 +278,64 @@ implementation steps that belong only in the spec.
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compile daily logs into knowledge articles")
-    parser.add_argument("--all", action="store_true", help="Force recompile all logs")
+    parser.add_argument("--all", action="store_true", help="Force recompile all logs and specs")
     parser.add_argument("--file", type=str, help="Compile a specific daily log file")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be compiled")
+    parser.add_argument("--logs-only", action="store_true", help="Compile daily logs only, skip specs")
+    parser.add_argument("--specs-only", action="store_true", help="Compile specs only, skip daily logs")
     args = parser.parse_args()
 
     state = load_state()
 
-    if args.file:
-        target = Path(args.file)
-        if not target.is_absolute():
-            target = DAILY_DIR / target.name
-        if not target.exists():
-            target = ROOT_DIR / args.file
-        if not target.exists():
-            print(f"Error: {args.file} not found")
-            sys.exit(1)
-        to_compile = [target]
-    else:
-        all_logs = list_raw_files()
-        if args.all:
-            to_compile = all_logs
+    # ── Daily logs ──
+    to_compile: list[Path] = []
+    if not args.specs_only:
+        if args.file:
+            target = Path(args.file)
+            if not target.is_absolute():
+                target = DAILY_DIR / target.name
+            if not target.exists():
+                target = ROOT_DIR / args.file
+            if not target.exists():
+                print(f"Error: {args.file} not found")
+                sys.exit(1)
+            to_compile = [target]
         else:
-            to_compile = []
-            for log_path in all_logs:
-                prev = state.get("ingested", {}).get(log_path.name, {})
-                if not prev or prev.get("hash") != file_hash(log_path):
-                    to_compile.append(log_path)
+            all_logs = list_raw_files()
+            if args.all:
+                to_compile = all_logs
+            else:
+                for log_path in all_logs:
+                    prev = state.get("ingested", {}).get(log_path.name, {})
+                    if not prev or prev.get("hash") != file_hash(log_path):
+                        to_compile.append(log_path)
 
     # ── Spec features ──
-    specs_dir = ROOT_DIR / "specs"
     specs_to_compile: list[Path] = []
-    if specs_dir.exists():
-        for feature_dir in sorted(specs_dir.iterdir()):
-            if not feature_dir.is_dir() or not (feature_dir / "spec.md").exists():
-                continue
-            if args.all:
-                specs_to_compile.append(feature_dir)
-            else:
-                prev = state.get("specs", {}).get(feature_dir.name, {})
-                if not prev or prev.get("hash") != _spec_hash(feature_dir):
+    if not args.logs_only and not args.file:
+        specs_dir = ROOT_DIR / "specs"
+        if specs_dir.exists():
+            for feature_dir in sorted(specs_dir.iterdir()):
+                if not feature_dir.is_dir() or not (feature_dir / "spec.md").exists():
+                    continue
+                if args.all:
                     specs_to_compile.append(feature_dir)
+                else:
+                    prev = state.get("specs", {}).get(feature_dir.name, {})
+                    if not prev or prev.get("hash") != _spec_hash(feature_dir):
+                        specs_to_compile.append(feature_dir)
 
     if not to_compile and not specs_to_compile:
         print("Nothing to compile - all daily logs and specs are up to date.")
         return
 
+    prefix = "[DRY RUN] " if args.dry_run else ""
     if to_compile:
-        print(f"{'[DRY RUN] ' if args.dry_run else ''}Daily logs to compile ({len(to_compile)}):")
+        print(f"{prefix}Daily logs to compile ({len(to_compile)}):")
         for f in to_compile:
             print(f"  - {f.name}")
-
     if specs_to_compile:
-        print(f"{'[DRY RUN] ' if args.dry_run else ''}Specs to compile ({len(specs_to_compile)}):")
+        print(f"{prefix}Specs to compile ({len(specs_to_compile)}):")
         for d in specs_to_compile:
             print(f"  - specs/{d.name}")
 

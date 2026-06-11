@@ -543,11 +543,13 @@ def hook_generic_session_end() -> None:
 # ── compile ───────────────────────────────────────────────────────────
 
 @main.command()
-@click.option("--all", "force_all", is_flag=True, help="Force recompile all logs.")
+@click.option("--all", "force_all", is_flag=True, help="Force recompile all logs and specs.")
 @click.option("--file", "target_file", default=None, help="Compile a specific daily log.")
 @click.option("--dry-run", is_flag=True, help="Show what would be compiled without running.")
-def compile(force_all: bool, target_file: str | None, dry_run: bool) -> None:
-    """Compile daily logs into knowledge articles."""
+@click.option("--logs-only", is_flag=True, help="Compile daily logs only, skip specs.")
+@click.option("--specs-only", is_flag=True, help="Compile specs only, skip daily logs.")
+def compile(force_all: bool, target_file: str | None, dry_run: bool, logs_only: bool, specs_only: bool) -> None:
+    """Compile daily logs and Speckit feature specs into knowledge articles."""
     import sys as _sys
     argv_backup = _sys.argv
     args = ["compile"]
@@ -557,6 +559,10 @@ def compile(force_all: bool, target_file: str | None, dry_run: bool) -> None:
         args.extend(["--file", target_file])
     if dry_run:
         args.append("--dry-run")
+    if logs_only:
+        args.append("--logs-only")
+    if specs_only:
+        args.append("--specs-only")
     _sys.argv = args
 
     from llm_memory.compile import main as _main

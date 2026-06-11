@@ -64,8 +64,12 @@ class TestSpecHash:
 class TestSpecCompileSelection:
     """Test which spec features main() would select for compilation."""
 
-    def _pending_specs(self, root: Path, state: dict, force_all: bool = False) -> list[str]:
+    def _pending_specs(
+        self, root: Path, state: dict, force_all: bool = False, logs_only: bool = False
+    ) -> list[str]:
         """Mirror the selection logic from compile.main() without running the LLM."""
+        if logs_only:
+            return []
         specs_dir = root / "specs"
         result = []
         if not specs_dir.exists():
@@ -113,3 +117,7 @@ class TestSpecCompileSelection:
 
     def test_no_specs_dir_returns_empty(self, tmp_path):
         assert self._pending_specs(tmp_path, {}) == []
+
+    def test_logs_only_skips_all_specs(self, tmp_path):
+        _make_feature(tmp_path / "specs", "001-alpha", {"spec.md": "# Alpha"})
+        assert self._pending_specs(tmp_path, {}, logs_only=True) == []
