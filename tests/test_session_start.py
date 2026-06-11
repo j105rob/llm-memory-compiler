@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from llm_memory.session_start import build_context
+from llm_memory.session_start import _get_active_specs, build_context
 
 
 @pytest.fixture
@@ -95,3 +95,73 @@ class TestBuildContext:
         # The last line should be present but not the first (it was trimmed)
         assert f"line {MAX_LOG_LINES + 49}" in context
         assert "line 0" not in context
+
+
+class TestGetActiveSpecs:
+    def test_no_specs_dir(self, tmp_path):
+        assert _get_active_specs(tmp_path) == []
+
+    def test_empty_specs_dir(self, tmp_path):
+        (tmp_path / "specs").mkdir()
+        assert _get_active_specs(tmp_path) == []
+
+    def test_feature_without_spec_md_ignored(self, tmp_path):
+        feat = tmp_path / "specs" / "001-feature"
+        feat.mkdir(parents=True)
+        (feat / "plan.md").write_text("plan")
+        assert _get_active_specs(tmp_path) == []
+
+    def test_basic_spec_parsed(self, tmp_path):
+        feat = tmp_path / "specs" / "001-http-pipeline"
+        feat.mkdir(parents=True)
+        (feat / "spec.md").write_text(
+            "# HTTP Pipeline\n\nImplement persistent keep-alive between services.\n"
+        )
+        specs = _get_active_specs(tmp_path)
+        assert len(specs) == 1
+        assert specs[0]["name"] == "001-http-pipeline"
+        assert specs[0]["title"] == "HTTP Pipeline"
+        assert specs[0]["excerpt"] == "Implement persistent keep-alive between services."
+        assert specs[0]["has_plan"] is False
+        assert specs[0]["has_tasks"] is False
+
+    def test_plan_and_tasks_flags(self, tmp_path):
+        feat = tmp_path / "specs" / "001-feature"
+        feat.mkdir(parents=True)
+        (feat / "spec.md").write_text("# Feature\n\nDetails.")
+        (feat / "plan.md").write_text("plan")
+        (feat / "tasks.md").write_text("tasks")
+        specs = _get_active_specs(tmp_path)
+        assert specs[0]["has_plan"] is True
+        assert specs[0]["has_tasks"] is True
+
+    def test_multiple_features_sorted(self, tmp_path):
+        for name in ("002-beta", "001-alpha"):
+            d = tmp_path / "specs" / name
+            d.mkdir(parents=True)
+            (d / "spec.md").write_text(f"# {name}\n\nDesc.")
+        specs = _get_active_specs(tmp_path)
+        assert [s["name"] for s in specs] == ["001-alpha", "002-beta"]
+
+    def test_active_specs_in_context(self, dirs, tmp_path):
+        knowledge, daily = dirs
+        feat = tmp_path / "specs" / "001-pipeline"
+        feat.mkdir(parents=True)
+        (feat / "spec.md").write_text("# Pipeline Spec\n\nBuild it.")
+        (feat / "plan.md").write_text("plan")
+        context = build_context(knowledge, daily, root=tmp_path)
+        assert "## Active Specs (1 feature)" in context
+        assert "001-pipeline" in context
+        assert "Pipeline Spec" in context
+        assert "[plan]" in context
+
+    def test_no_specs_section_without_root(self, dirs):
+        knowledge, daily = dirs
+        context = build_context(knowledge, daily)
+        assert "## Active Specs" not in context
+
+    def test_no_specs_section_when_dir_empty(self, dirs, tmp_path):
+        knowledge, daily = dirs
+        (tmp_path / "specs").mkdir()
+        context = build_context(knowledge, daily, root=tmp_path)
+        assert "## Active Specs" not in context

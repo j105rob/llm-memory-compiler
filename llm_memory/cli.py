@@ -268,6 +268,79 @@ _MODELS = {
     "3": ("claude-opus-4-8",    "highest quality, higher cost — best for compile/query"),
 }
 
+# Maps lmc agent keys to Speckit's --ai flag values
+_SPECKIT_AI_MAP = {
+    "claude-code": "claude",
+    "cursor":      "cursor",
+    "copilot":     "copilot",
+    "gemini":      "gemini",
+}
+
+
+def _setup_speckit(project_root: Path, agent: str, is_tty: bool) -> None:
+    """Detect Speckit, offer to install if missing, then offer to init the project."""
+    import subprocess
+
+    specify_path = shutil.which("specify")
+    ai_flag = _SPECKIT_AI_MAP.get(agent, "claude")
+
+    _console.print()
+
+    if not specify_path:
+        if not is_tty:
+            return
+        _console.print("[bold]GitHub Speckit[/bold]  [dim](optional but recommended)[/dim]")
+        _console.print()
+        _console.print(
+            "  Speckit pairs with lmc to give your agent full project context:\n"
+            "    [cyan]/speckit.specify[/cyan]  → requirements: what you're building\n"
+            "    [cyan]/speckit.plan[/cyan]     → architecture: how you'll build it\n"
+            "    [cyan]/speckit.tasks[/cyan]    → ordered task breakdown\n\n"
+            "  lmc injects these into every session so your agent never needs\n"
+            "  to re-learn your architecture or re-read your requirements."
+        )
+        _console.print()
+        if not click.confirm("  Install Speckit now?", default=True):
+            _console.print(
+                "  [dim]Skipped — lmc will scan ./specs/ automatically if you add Speckit later.[/dim]"
+            )
+            return
+        try:
+            subprocess.run(
+                [
+                    "uv", "tool", "install", "specify-cli",
+                    "--from", "git+https://github.com/github/spec-kit.git",
+                ],
+                check=True,
+            )
+            specify_path = shutil.which("specify")
+            _console.print("  [green]✓[/green] Speckit installed")
+        except subprocess.CalledProcessError as e:
+            _console.print(f"  [red]✗[/red] Speckit install failed: {e}")
+            return
+    else:
+        _console.print(f"  [green]✓[/green] Speckit detected  [dim]{specify_path}[/dim]")
+
+    # If ./specs/ already exists, nothing to init
+    if (project_root / "specs").exists():
+        _console.print("  [dim]./specs/ already exists — skipping specify init.[/dim]")
+        return
+
+    if not is_tty or click.confirm(
+        f"  Run `specify init` for this project (--ai {ai_flag})?", default=True
+    ):
+        try:
+            subprocess.run(
+                ["specify", "init", project_root.name, "--ai", ai_flag],
+                cwd=str(project_root),
+                check=True,
+            )
+            _console.print(
+                f"  [green]✓[/green] Speckit initialized → [cyan]{project_root / 'specs'}[/cyan]"
+            )
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            _console.print(f"  [yellow]![/yellow] specify init failed: {e}")
+
 
 @main.command()
 @click.option("--agent", type=click.Choice([a[0] for a in _AGENTS.values()]), default=None,
@@ -337,9 +410,12 @@ def init(agent: str | None, provider: str | None, model: str | None, knowledge_d
         else:
             model = "claude-sonnet-4-6"
 
+    # ── Speckit ──
+    _setup_speckit(project_root, agent, is_tty)
+
     # ── Directories ──
     if knowledge_dir is None and is_tty:
-        knowledge_dir = click.prompt("Knowledge directory", default="llm-memory/knowledge")
+        knowledge_dir = click.prompt("\nKnowledge directory", default="llm-memory/knowledge")
     if daily_dir is None and is_tty:
         daily_dir = click.prompt("Daily log directory", default="llm-memory/daily")
 
