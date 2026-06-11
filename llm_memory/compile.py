@@ -137,6 +137,97 @@ Read the daily log above and compile it into wiki articles following the schema 
     return cost
 
 
+CONSTITUTION_PATH = Path(".specify") / "memory" / "constitution.md"
+
+
+async def compile_constitution(constitution_file: Path, state: dict) -> float:
+    """Compile .specify/memory/constitution.md into a foundational knowledge article."""
+    from llm_memory.providers import get_provider
+
+    schema = AGENTS_FILE.read_text(encoding="utf-8")
+    wiki_index = read_wiki_index()
+    constitution_content = constitution_file.read_text(encoding="utf-8")
+    timestamp = now_iso()
+    source_ref = str(CONSTITUTION_PATH)
+
+    prompt = f"""You are a knowledge compiler. Your job is to read a Speckit project constitution
+and distill its governing principles, architectural philosophy, and development guidelines into
+a foundational knowledge article that all future articles in this knowledge base will reference.
+
+## Schema (AGENTS.md)
+
+{schema}
+
+## Current Wiki Index
+
+{wiki_index}
+
+## Constitution to Compile
+
+**Source:** {source_ref}
+
+{constitution_content}
+
+## Your Task
+
+Extract the core principles and decisions from this constitution into one or more knowledge articles.
+
+### Rules:
+
+1. **Create a primary constitution article** at `knowledge/concepts/project-constitution.md`
+   - Summarise the project's governing principles, architecture philosophy, and non-negotiable constraints
+   - This article will be referenced by all future spec and daily-log compilations
+2. **Create additional concept articles** if the constitution defines distinct concepts worth
+   their own article (e.g. a specific security model, a core data flow pattern)
+3. **Update knowledge/index.md** with new entries:
+   - Each entry: `| [[path/slug]] | One-line summary | {source_ref} | {timestamp[:10]} |`
+4. **Append to knowledge/log.md**:
+   ```
+   ## [{timestamp}] compile | {source_ref}
+   - Source: {source_ref}
+   - Articles created: [[concepts/project-constitution]], ...
+   ```
+
+### File paths:
+- Write concept articles to: {CONCEPTS_DIR}
+- Write connection articles to: {CONNECTIONS_DIR}
+- Update index at: {KNOWLEDGE_DIR / 'index.md'}
+- Append log at: {KNOWLEDGE_DIR / 'log.md'}
+
+### Quality standards:
+- Complete YAML frontmatter on every article
+- At least 3 bullet points in Key Points
+- At least 2 paragraphs in Details
+- Sources section must cite {source_ref}
+"""
+
+    cost = 0.0
+    provider = get_provider()
+
+    try:
+        _, cost = await provider.call(
+            prompt,
+            allowed_tools=["Read", "Write", "Edit", "Glob", "Grep"],
+            max_turns=20,
+            cwd=str(ROOT_DIR),
+            use_code_preset=True,
+        )
+        print(f"  Cost: ${cost:.4f}")
+    except Exception as e:
+        print(f"  Error: {e}")
+        return 0.0
+
+    state["constitution"] = {
+        "hash": file_hash(constitution_file),
+        "compiled_at": now_iso(),
+        "cost_usd": cost,
+    }
+    state["total_cost"] = state.get("total_cost", 0.0) + cost
+    save_state(state)
+
+    return cost
+
+
 def _spec_hash(feature_dir: Path) -> str:
     """Return a combined hash of all readable files in a spec feature directory."""
     import hashlib as _hl
@@ -310,6 +401,15 @@ def main() -> None:
                     if not prev or prev.get("hash") != file_hash(log_path):
                         to_compile.append(log_path)
 
+    # ── Constitution ──
+    constitution_file: Path | None = None
+    if not args.logs_only and not args.file:
+        candidate = ROOT_DIR / CONSTITUTION_PATH
+        if candidate.exists():
+            prev = state.get("constitution", {})
+            if args.all or not prev or prev.get("hash") != file_hash(candidate):
+                constitution_file = candidate
+
     # ── Spec features ──
     specs_to_compile: list[Path] = []
     if not args.logs_only and not args.file:
@@ -325,11 +425,14 @@ def main() -> None:
                     if not prev or prev.get("hash") != _spec_hash(feature_dir):
                         specs_to_compile.append(feature_dir)
 
-    if not to_compile and not specs_to_compile:
-        print("Nothing to compile - all daily logs and specs are up to date.")
+    if not to_compile and not constitution_file and not specs_to_compile:
+        print("Nothing to compile - all daily logs, constitution, and specs are up to date.")
         return
 
     prefix = "[DRY RUN] " if args.dry_run else ""
+    if constitution_file:
+        print(f"{prefix}Constitution to compile:")
+        print(f"  - {CONSTITUTION_PATH}")
     if to_compile:
         print(f"{prefix}Daily logs to compile ({len(to_compile)}):")
         for f in to_compile:
@@ -343,6 +446,13 @@ def main() -> None:
         return
 
     total_cost = 0.0
+
+    if constitution_file:
+        print(f"\nCompiling constitution...")
+        cost = asyncio.run(compile_constitution(constitution_file, state))
+        total_cost += cost
+        print("  Done.")
+
     for i, log_path in enumerate(to_compile, 1):
         print(f"\n[{i}/{len(to_compile)}] Compiling {log_path.name}...")
         cost = asyncio.run(compile_daily_log(log_path, state))
