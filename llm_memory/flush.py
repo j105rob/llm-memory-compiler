@@ -90,13 +90,21 @@ Format your response as a structured daily log entry with these sections:
 **Action Items:**
 - [Follow-ups or TODOs mentioned]
 
-Skip anything that is:
-- Routine tool calls or file reads
-- Content that's trivial or obvious
-- Trivial back-and-forth or clarification exchanges
+IMPORTANT — preserve investigative and ask-mode sessions:
+- A session where the user ASKED how something works and got a substantive answer
+  IS worth saving, even if no code changed. Questions reveal what is non-obvious
+  about the codebase, and their answers are exactly what the knowledge base exists
+  to capture. Record these under **Key Exchanges** in `Q:` / `A:` form.
+- When in doubt, prefer saving. Only return FLUSH_OK when the session genuinely
+  contains no reusable knowledge.
 
-Only include sections that have actual content. If nothing is worth saving,
-respond with exactly: FLUSH_OK
+Skip only content that is truly throwaway:
+- Routine tool calls or file reads with no conclusion drawn from them
+- Pure clarification exchanges that reached no answer ("which file?" → "that one")
+- Greetings, acknowledgements, or aborted requests with no substance
+
+Only include sections that have actual content. If — and only if — the session
+contains no reusable knowledge or answered question, respond with exactly: FLUSH_OK
 
 ## Conversation Context
 
@@ -223,13 +231,19 @@ def main() -> None:
         context_file.unlink(missing_ok=True)
         return
 
-    logging.info("Flushing session %s: %d chars", session_id, len(context))
+    context_chars = len(context)
+    logging.info("Flushing session %s: %d chars", session_id, context_chars)
 
     response = asyncio.run(run_flush(context, ROOT_DIR))
 
     if "FLUSH_OK" in response:
-        logging.info("Result: FLUSH_OK")
-        append_to_daily_log(DAILY_DIR, "FLUSH_OK - Nothing worth saving from this session", "Memory Flush")
+        logging.info("Result: FLUSH_OK (context: %d chars)", context_chars)
+        append_to_daily_log(
+            DAILY_DIR,
+            f"FLUSH_OK - Nothing worth saving from this session "
+            f"(context extracted: {context_chars} chars)",
+            "Memory Flush",
+        )
     elif "FLUSH_ERROR" in response:
         logging.error("Result: %s", response)
         append_to_daily_log(DAILY_DIR, response, "Memory Flush")

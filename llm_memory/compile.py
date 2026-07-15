@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -13,7 +14,9 @@ from llm_memory.config import (
     CONNECTIONS_DIR,
     DAILY_DIR,
     KNOWLEDGE_DIR,
+    QA_DIR,
     ROOT_DIR,
+    STATE_DIR,
     now_iso,
 )
 from llm_memory.utils import (
@@ -26,9 +29,86 @@ from llm_memory.utils import (
 )
 
 
+COMPILE_LOCK_FILE = STATE_DIR / "compile.lock"
+# A compile run should never legitimately exceed this; older locks are stale.
+COMPILE_LOCK_TTL_SECONDS = 30 * 60
+
+
+def _pid_alive(pid: int) -> bool:
+    """Best-effort check whether a process is still running (POSIX + Windows)."""
+    if pid <= 0:
+        return False
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            PROCESS_QUERY_INFORMATION = 0x0400
+            handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_INFORMATION, False, pid)
+            if not handle:
+                return False
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        os.kill(pid, 0)
+        return True
+    except (OSError, ProcessLookupError):
+        return False
+    except Exception:
+        return True  # If we can't tell, assume alive and don't steal the lock.
+
+
+def acquire_compile_lock() -> bool:
+    """Acquire the single-compile lock. Returns True if acquired, False if another
+    compile is already running. Prevents concurrent triggers from racing on
+    state.json and redundantly recompiling the same logs."""
+    import json as _json
+    import time as _time
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+
+    if COMPILE_LOCK_FILE.exists():
+        stale = False
+        try:
+            info = _json.loads(COMPILE_LOCK_FILE.read_text(encoding="utf-8"))
+            pid = int(info.get("pid", -1))
+            started = float(info.get("started_at", 0))
+            age = _time.time() - started
+            if age > COMPILE_LOCK_TTL_SECONDS or not _pid_alive(pid):
+                stale = True
+        except (ValueError, OSError, TypeError):
+            stale = True  # Unreadable/corrupt lock — treat as stale.
+
+        if not stale:
+            return False
+        # Reclaim a stale lock.
+        COMPILE_LOCK_FILE.unlink(missing_ok=True)
+
+    COMPILE_LOCK_FILE.write_text(
+        _json.dumps({"pid": os.getpid(), "started_at": _time.time()}),
+        encoding="utf-8",
+    )
+    return True
+
+
+def release_compile_lock() -> None:
+    """Release the compile lock if it belongs to this process."""
+    import json as _json
+
+    try:
+        info = _json.loads(COMPILE_LOCK_FILE.read_text(encoding="utf-8"))
+        if int(info.get("pid", -1)) == os.getpid():
+            COMPILE_LOCK_FILE.unlink(missing_ok=True)
+    except (ValueError, OSError, TypeError):
+        pass
+
+
 async def compile_daily_log(log_path: Path, state: dict) -> float:
     """Compile a single daily log into knowledge articles. Returns API cost."""
     from llm_memory.providers import get_provider
+
+    # Ensure the article category directories exist so the compiler can write
+    # into any of them (qa/ in particular is often absent on older projects).
+    for _d in (CONCEPTS_DIR, CONNECTIONS_DIR, QA_DIR):
+        _d.mkdir(parents=True, exist_ok=True)
 
     log_content = log_path.read_text(encoding="utf-8")
     schema = AGENTS_FILE.read_text(encoding="utf-8")
@@ -83,21 +163,30 @@ Read the daily log above and compile it into wiki articles following the schema 
    - Write in encyclopedia style - neutral, comprehensive
 3. **Create connection articles** in `knowledge/connections/` if this log reveals non-obvious
    relationships between 2+ existing concepts
-4. **Update existing articles** if this log adds new information to concepts already in the wiki
+4. **Create Q&A articles** in `knowledge/qa/` for any investigative or ask-mode exchange in
+   the log — i.e. a question the user asked about how the system works and the substantive
+   answer they received (often captured as `Q:` / `A:` bullets under Key Exchanges).
+   - Use the Q&A article format from AGENTS.md (frontmatter with `title: "Q: ..."`, `question:`,
+     `consulted:`, `filed:`; body with `## Answer`, `## Sources Consulted`, `## Follow-Up Questions`)
+   - Link the answer to the relevant `[[concepts/slug]]` articles via wikilinks
+   - Include `sources:` pointing to the daily log file
+   - Skip only trivial clarifications that reached no reusable answer
+5. **Update existing articles** if this log adds new information to concepts already in the wiki
    - Read the existing article, add the new information, add the source to frontmatter
-5. **Update knowledge/index.md** - Add new entries to the table
+6. **Update knowledge/index.md** - Add new entries to the table
    - Each entry: `| [[path/slug]] | One-line summary | source-file | {timestamp[:10]} |`
-6. **Append to knowledge/log.md** - Add a timestamped entry:
+7. **Append to knowledge/log.md** - Add a timestamped entry:
    ```
    ## [{timestamp}] compile | {log_path.name}
    - Source: daily/{log_path.name}
-   - Articles created: [[concepts/x]], [[concepts/y]]
+   - Articles created: [[concepts/x]], [[concepts/y]], [[qa/z]] (if any)
    - Articles updated: [[concepts/z]] (if any)
    ```
 
 ### File paths:
 - Write concept articles to: {CONCEPTS_DIR}
 - Write connection articles to: {CONNECTIONS_DIR}
+- Write Q&A articles to: {QA_DIR}
 - Update index at: {KNOWLEDGE_DIR / 'index.md'}
 - Append log at: {KNOWLEDGE_DIR / 'log.md'}
 
@@ -434,25 +523,34 @@ def main() -> None:
     if args.dry_run:
         return
 
+    # Serialize compile runs: concurrent triggers would race on state.json and
+    # redundantly recompile the same logs (see compile.log churn).
+    if not acquire_compile_lock():
+        print("Another compile is already running — skipping this run.")
+        return
+
     total_cost = 0.0
 
-    if constitution_file:
-        print(f"\nCompiling constitution...")
-        cost = asyncio.run(compile_constitution(constitution_file, state))
-        total_cost += cost
-        print("  Done.")
+    try:
+        if constitution_file:
+            print(f"\nCompiling constitution...")
+            cost = asyncio.run(compile_constitution(constitution_file, state))
+            total_cost += cost
+            print("  Done.")
 
-    for i, log_path in enumerate(to_compile, 1):
-        print(f"\n[{i}/{len(to_compile)}] Compiling {log_path.name}...")
-        cost = asyncio.run(compile_daily_log(log_path, state))
-        total_cost += cost
-        print("  Done.")
+        for i, log_path in enumerate(to_compile, 1):
+            print(f"\n[{i}/{len(to_compile)}] Compiling {log_path.name}...")
+            cost = asyncio.run(compile_daily_log(log_path, state))
+            total_cost += cost
+            print("  Done.")
 
-    for i, feature_dir in enumerate(specs_to_compile, 1):
-        print(f"\n[{i}/{len(specs_to_compile)}] Compiling specs/{feature_dir.name}...")
-        cost = asyncio.run(compile_spec(feature_dir, state))
-        total_cost += cost
-        print("  Done.")
+        for i, feature_dir in enumerate(specs_to_compile, 1):
+            print(f"\n[{i}/{len(specs_to_compile)}] Compiling specs/{feature_dir.name}...")
+            cost = asyncio.run(compile_spec(feature_dir, state))
+            total_cost += cost
+            print("  Done.")
+    finally:
+        release_compile_lock()
 
     articles = list_wiki_articles()
     print(f"\nCompilation complete. Total cost: ${total_cost:.2f}")
