@@ -28,6 +28,21 @@ if os.environ.get("CLAUDE_INVOKED_BY"):
 MIN_TURNS_TO_FLUSH = 5
 
 
+def _compaction_notice(turn_count: int) -> str:
+    """User-visible message shown by Cursor when compaction occurs.
+
+    preCompact is one of the few Cursor hook events that supports `user_message`,
+    so it's our only chance to tell the user in-chat that LMC preserved the
+    session before the context window was compacted.
+    """
+    return f"💾 LMC saved this session to memory before compaction ({turn_count} turns captured)."
+
+
+def _emit_user_message(message: str) -> None:
+    """Print the Cursor preCompact user_message payload on stdout."""
+    print(json.dumps({"user_message": message}))
+
+
 def _setup_logging(log_file: Path) -> None:
     log_file.parent.mkdir(parents=True, exist_ok=True)
     from llm_memory.utils import rotate_log
@@ -116,6 +131,8 @@ def main() -> None:
         logging.info(
             "Spawned flush: conversation=%s turns=%d", conversation_id, turn_count,
         )
+        # Only tell the user once we've actually captured the session.
+        _emit_user_message(_compaction_notice(turn_count))
     except Exception as e:
         logging.error("Failed to spawn flush: %s", e)
 

@@ -97,3 +97,30 @@ class TestBuildContext:
         assert "line 0" not in context
 
 
+class TestLoadBanner:
+    def test_banner_is_first_line_of_context(self, dirs):
+        knowledge, daily = dirs
+        context = build_context(knowledge, daily)
+        assert context.startswith("> 📚 **LMC** loaded")
+
+    def test_banner_reports_article_count(self, dirs):
+        knowledge, daily = dirs
+        (knowledge / "concepts").mkdir()
+        (knowledge / "concepts" / "a.md").write_text("a")
+        (knowledge / "concepts" / "b.md").write_text("b")
+        context = build_context(knowledge, daily)
+        assert "2 knowledge articles" in context
+
+    def test_banner_handles_empty_kb(self, dirs):
+        knowledge, daily = dirs
+        context = build_context(knowledge, daily)
+        assert "no compiled articles yet" in context
+
+    def test_banner_singular_for_one_article(self, dirs):
+        knowledge, daily = dirs
+        (knowledge / "concepts").mkdir()
+        (knowledge / "concepts" / "only.md").write_text("x")
+        context = build_context(knowledge, daily)
+        assert "1 knowledge article " in context  # singular, trailing space = no 's'
+
+

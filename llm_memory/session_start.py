@@ -36,12 +36,29 @@ def build_context(knowledge_dir: Path, daily_dir: Path) -> str:
     recent_log = _get_recent_log(daily_dir, today)
     parts.append(f"## Recent Daily Log\n\n{recent_log}")
 
+    # Visible banner prepended to the injected context. Cursor's sessionStart
+    # hook has no user-message channel, so this is the only way to signal what
+    # LMC loaded; the agent will typically surface or act on it.
+    parts.insert(0, _load_banner(len(article_files)))
+
     context = "\n\n---\n\n".join(parts)
 
     if len(context) > MAX_CONTEXT_CHARS:
         context = context[:MAX_CONTEXT_CHARS] + "\n\n...(truncated)"
 
     return context
+
+
+def _load_banner(article_count: int) -> str:
+    """One-line notice describing what LMC injected, shown at the top of context."""
+    if article_count:
+        what = f"{article_count} knowledge article{'s' if article_count != 1 else ''} (index + file list) and the recent daily log"
+    else:
+        what = "the recent daily log (no compiled articles yet)"
+    return (
+        f"> 📚 **LMC** loaded this project's knowledge base into context: {what}. "
+        "Ask me to open any article by name for deeper detail."
+    )
 
 
 def _get_recent_log(daily_dir: Path, today: datetime) -> str:
