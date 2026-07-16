@@ -68,6 +68,33 @@ class TestCompilePrompt:
         assert "Q&A" in fake.prompt
         assert str(qa_dir) in fake.prompt
 
+    def test_prompt_includes_plans_category(self, tmp_path, monkeypatch):
+        agents = tmp_path / "AGENTS.md"
+        agents.write_text("# schema\n", encoding="utf-8")
+        log = tmp_path / "2026-07-16.md"
+        log.write_text("# Daily Log\n\n### Plan: Do X\n\n**Todos:**\n- [ ] a\n", encoding="utf-8")
+
+        plans_dir = tmp_path / "knowledge" / "plans"
+        monkeypatch.setattr(compile_mod, "AGENTS_FILE", agents)
+        monkeypatch.setattr(compile_mod, "PLANS_DIR", plans_dir)
+        monkeypatch.setattr(compile_mod, "QA_DIR", tmp_path / "knowledge" / "qa")
+        monkeypatch.setattr(compile_mod, "CONCEPTS_DIR", tmp_path / "knowledge" / "concepts")
+        monkeypatch.setattr(compile_mod, "CONNECTIONS_DIR", tmp_path / "knowledge" / "connections")
+        monkeypatch.setattr(compile_mod, "read_wiki_index", lambda: "IDX")
+        monkeypatch.setattr(compile_mod, "list_wiki_articles", lambda: [])
+        monkeypatch.setattr(compile_mod, "save_state", lambda state: None)
+        monkeypatch.setattr(compile_mod, "file_hash", lambda path: "deadbeef")
+        fake = _CapturingProvider(response="")
+        monkeypatch.setattr(providers_mod, "get_provider", lambda: fake)
+
+        asyncio.run(compile_mod.compile_daily_log(log, {}))
+
+        assert fake.prompt is not None
+        assert "knowledge/plans/" in fake.prompt
+        assert "### Plan:" in fake.prompt
+        assert str(plans_dir) in fake.prompt
+        assert plans_dir.is_dir()  # ensured before compile
+
     def test_qa_dir_created_during_compile(self, tmp_path, monkeypatch):
         agents = tmp_path / "AGENTS.md"
         agents.write_text("# schema\n", encoding="utf-8")

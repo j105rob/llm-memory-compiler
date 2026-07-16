@@ -14,6 +14,7 @@ from llm_memory.config import (
     CONNECTIONS_DIR,
     DAILY_DIR,
     KNOWLEDGE_DIR,
+    PLANS_DIR,
     QA_DIR,
     ROOT_DIR,
     STATE_DIR,
@@ -106,8 +107,9 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
     from llm_memory.providers import get_provider
 
     # Ensure the article category directories exist so the compiler can write
-    # into any of them (qa/ in particular is often absent on older projects).
-    for _d in (CONCEPTS_DIR, CONNECTIONS_DIR, QA_DIR):
+    # into any of them (qa/ and plans/ in particular are often absent on
+    # older projects).
+    for _d in (CONCEPTS_DIR, CONNECTIONS_DIR, QA_DIR, PLANS_DIR):
         _d.mkdir(parents=True, exist_ok=True)
 
     log_content = log_path.read_text(encoding="utf-8")
@@ -171,15 +173,46 @@ Read the daily log above and compile it into wiki articles following the schema 
    - Link the answer to the relevant `[[concepts/slug]]` articles via wikilinks
    - Include `sources:` pointing to the daily log file
    - Skip only trivial clarifications that reached no reusable answer
-5. **Update existing articles** if this log adds new information to concepts already in the wiki
+5. **Create Plan articles** in `knowledge/plans/` for any `### Plan: ...` section in the log.
+   These are captured Cursor plan-mode plans (name, overview, todos with status, and detail).
+   - One `plans/` article per plan, using this format:
+     ```markdown
+     ---
+     title: "Plan: <name>"
+     status: <in-progress|completed>   # completed only if all todos are completed
+     sources:
+       - "daily/{log_path.name}"
+     created: {timestamp[:10]}
+     updated: {timestamp[:10]}
+     ---
+
+     # Plan: <name>
+
+     ## Overview
+     <overview>
+
+     ## Todos
+     - [x] done item
+     - [ ] pending item
+
+     ## Detail
+     <the plan detail, condensed to the durable decisions and approach>
+
+     ## Related Concepts
+     - [[concepts/relevant-slug]]
+     ```
+   - Link the plan to the `concepts/` articles it touches via `[[wikilinks]]`.
+   - If a `plans/` article for the same plan already exists, UPDATE it (refresh todo
+     statuses and detail, add the new daily log to sources) rather than creating a duplicate.
+6. **Update existing articles** if this log adds new information to concepts already in the wiki
    - Read the existing article, add the new information, add the source to frontmatter
-6. **Update knowledge/index.md** - Add new entries to the table
+7. **Update knowledge/index.md** - Add new entries to the table
    - Each entry: `| [[path/slug]] | One-line summary | source-file | {timestamp[:10]} |`
-7. **Append to knowledge/log.md** - Add a timestamped entry:
+8. **Append to knowledge/log.md** - Add a timestamped entry:
    ```
    ## [{timestamp}] compile | {log_path.name}
    - Source: daily/{log_path.name}
-   - Articles created: [[concepts/x]], [[concepts/y]], [[qa/z]] (if any)
+   - Articles created: [[concepts/x]], [[concepts/y]], [[qa/z]], [[plans/p]] (if any)
    - Articles updated: [[concepts/z]] (if any)
    ```
 
@@ -187,6 +220,7 @@ Read the daily log above and compile it into wiki articles following the schema 
 - Write concept articles to: {CONCEPTS_DIR}
 - Write connection articles to: {CONNECTIONS_DIR}
 - Write Q&A articles to: {QA_DIR}
+- Write Plan articles to: {PLANS_DIR}
 - Update index at: {KNOWLEDGE_DIR / 'index.md'}
 - Append log at: {KNOWLEDGE_DIR / 'log.md'}
 

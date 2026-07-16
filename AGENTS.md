@@ -71,7 +71,8 @@ knowledge/
 ├── log.md                # Append-only chronological build log
 ├── concepts/             # Atomic knowledge articles
 ├── connections/          # Cross-cutting insights linking 2+ concepts
-└── qa/                   # Filed query answers (compounding knowledge)
+├── qa/                   # Filed query answers (compounding knowledge)
+└── plans/                # Captured IDE plan-mode plans (transcript-attributed)
 ```
 
 ### Layer 3: This File (AGENTS.md)
@@ -205,6 +206,39 @@ filed: 2026-04-05
 
 ## Follow-Up Questions
 - What about edge case X?
+```
+
+### Plan Articles (`knowledge/plans/`)
+
+Captured IDE plan-mode plans (e.g. Cursor plans). A plan is attributed to this
+project only because the project's own session transcript referenced it, so
+plans from other projects never leak in. Compiled from `### Plan: ...` sections
+in the daily log.
+
+```markdown
+---
+title: "Plan: Plan Name"
+status: in-progress   # or: completed (all todos done)
+sources:
+  - "daily/2026-07-16.md"
+created: 2026-07-16
+updated: 2026-07-16
+---
+
+# Plan: Plan Name
+
+## Overview
+[One-paragraph summary of the plan's goal]
+
+## Todos
+- [x] Completed step
+- [ ] Pending step
+
+## Detail
+[The durable decisions and approach from the plan]
+
+## Related Concepts
+- [[concepts/relevant-article]]
 ```
 
 ---

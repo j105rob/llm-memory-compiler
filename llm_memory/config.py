@@ -32,6 +32,7 @@ KNOWLEDGE_DIR = ROOT_DIR / _cfg.get("knowledge_dir", "llm-memory/knowledge")
 CONCEPTS_DIR = KNOWLEDGE_DIR / "concepts"
 CONNECTIONS_DIR = KNOWLEDGE_DIR / "connections"
 QA_DIR = KNOWLEDGE_DIR / "qa"
+PLANS_DIR = KNOWLEDGE_DIR / "plans"
 REPORTS_DIR = LMC_CONTENT_DIR / "reports"
 SCRIPTS_DIR = ROOT_DIR / "scripts"
 HOOKS_DIR = ROOT_DIR / "hooks"
@@ -47,9 +48,15 @@ LOG_FILE = KNOWLEDGE_DIR / "log.md"
 _state_base = ROOT_DIR / ".llm-memory" if _config_exists else ROOT_DIR / "scripts"
 STATE_FILE = _state_base / "state.json"
 LAST_FLUSH_FILE = _state_base / "last-flush.json"
+PLANS_STATE_FILE = _state_base / "plans-state.json"
 STATE_DIR = _state_base
 FLUSH_LOG_FILE = _state_base / "flush.log"
 COMPILE_LOG_FILE = _state_base / "compile.log"
+
+# Cursor stores plan-mode plans in a single shared dir across all projects.
+# Attribution to a project comes from the per-project transcript referencing
+# the plan path, never from this dir's contents alone.
+CURSOR_PLANS_DIR = Path.home() / ".cursor" / "plans"
 
 # ── Global lmc home ───────────────────────────────────────────────────
 LMC_HOME = Path.home() / ".lmc"

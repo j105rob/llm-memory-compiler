@@ -37,7 +37,14 @@ def _setup_logging(log_file: Path) -> None:
 
 
 def main() -> None:
-    from llm_memory.config import FLUSH_LOG_FILE, ROOT_DIR, STATE_DIR
+    from llm_memory.config import (
+        CURSOR_PLANS_DIR,
+        DAILY_DIR,
+        FLUSH_LOG_FILE,
+        PLANS_STATE_FILE,
+        ROOT_DIR,
+        STATE_DIR,
+    )
     from llm_memory.transcript import extract_conversation_context
 
     _setup_logging(FLUSH_LOG_FILE)
@@ -74,11 +81,36 @@ def main() -> None:
         return
 
     # Log a sample of the transcript so format issues are diagnosable
+    transcript_text = ""
     try:
-        sample = transcript_path.read_text(encoding="utf-8")[:500]
-        logging.info("transcript sample (first 500 chars): %s", sample.replace("\n", " ↵ "))
+        transcript_text = transcript_path.read_text(encoding="utf-8")
+        logging.info(
+            "transcript sample (first 500 chars): %s",
+            transcript_text[:500].replace("\n", " ↵ "),
+        )
     except Exception:
         pass
+
+    # Capture any Cursor plans this session's transcript references. The
+    # transcript is per-project, so a referenced plan is unambiguously this
+    # project's — this sidesteps the shared ~/.cursor/plans attribution problem.
+    # Done independently of the flush decision so plans are kept even when the
+    # conversation itself is too thin to flush.
+    if transcript_text:
+        try:
+            from llm_memory.plans import capture_session_plans
+
+            captured = capture_session_plans(
+                transcript_text,
+                plans_dir=CURSOR_PLANS_DIR,
+                daily_dir=DAILY_DIR,
+                state_file=PLANS_STATE_FILE,
+                session_id=session_id,
+            )
+            if captured:
+                logging.info("Captured %d Cursor plan(s): %s", len(captured), ", ".join(captured))
+        except Exception as e:
+            logging.warning("Plan capture failed: %s", e)
 
     try:
         context, turn_count = extract_conversation_context(transcript_path)
