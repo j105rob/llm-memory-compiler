@@ -618,11 +618,15 @@ def lint(structural_only: bool) -> None:
 @main.command()
 @click.argument("context_file")
 @click.argument("session_id")
-def flush(context_file: str, session_id: str) -> None:
+@click.option("--plans", default=None,
+              help="Comma-separated Cursor plan filenames referenced this session.")
+def flush(context_file: str, session_id: str, plans: str | None) -> None:
     """Extract and save knowledge from a conversation context file."""
     import sys as _sys
     argv_backup = _sys.argv
     _sys.argv = ["flush", context_file, session_id]
+    if plans:
+        _sys.argv += ["--plans", plans]
 
     from llm_memory.flush import main as _main
     try:

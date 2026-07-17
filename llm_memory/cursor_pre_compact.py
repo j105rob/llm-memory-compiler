@@ -93,11 +93,24 @@ def main() -> None:
         logging.info("SKIP: transcript not found: %s", transcript_path_str)
         return
 
+    transcript_text = ""
     try:
-        sample = transcript_path.read_text(encoding="utf-8")[:1000]
-        logging.info("transcript sample: %s", sample.replace("\n", " ↵ "))
+        transcript_text = transcript_path.read_text(encoding="utf-8")
+        logging.info("transcript sample: %s", transcript_text[:1000].replace("\n", " ↵ "))
     except Exception as e:
         logging.error("could not read transcript: %s", e)
+
+    # Cursor plan files referenced this session — passed to flush so the
+    # conversation-summary entry cross-links the plan by exact filename.
+    plan_files: list[str] = []
+    if transcript_text:
+        try:
+            from llm_memory.config import CURSOR_PLANS_DIR
+            from llm_memory.plans import extract_plan_refs
+
+            plan_files = [p.name for p in extract_plan_refs(transcript_text, CURSOR_PLANS_DIR)]
+        except Exception as e:
+            logging.warning("Plan ref extraction failed: %s", e)
 
     try:
         context, turn_count = extract_conversation_context(transcript_path)
@@ -117,6 +130,8 @@ def main() -> None:
 
     from llm_memory.config import lmc_cmd
     cmd = [*lmc_cmd(), "flush", str(context_file), conversation_id]
+    if plan_files:
+        cmd += ["--plans", ",".join(plan_files)]
 
     creation_flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 

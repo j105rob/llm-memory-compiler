@@ -96,9 +96,14 @@ def main() -> None:
     # project's — this sidesteps the shared ~/.cursor/plans attribution problem.
     # Done independently of the flush decision so plans are kept even when the
     # conversation itself is too thin to flush.
+    plan_files: list[str] = []
     if transcript_text:
         try:
-            from llm_memory.plans import capture_session_plans
+            from llm_memory.plans import capture_session_plans, extract_plan_refs
+
+            # Filenames referenced this session — also passed to flush so the
+            # conversation-summary entry cross-links the plan by exact filename.
+            plan_files = [p.name for p in extract_plan_refs(transcript_text, CURSOR_PLANS_DIR)]
 
             captured = capture_session_plans(
                 transcript_text,
@@ -130,6 +135,8 @@ def main() -> None:
 
     from llm_memory.config import lmc_cmd
     cmd = [*lmc_cmd(), "flush", str(context_file), session_id]
+    if plan_files:
+        cmd += ["--plans", ",".join(plan_files)]
 
     creation_flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 

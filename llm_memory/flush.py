@@ -7,13 +7,10 @@ what's worth saving, and appends the result to today's daily log.
 
 from __future__ import annotations
 
-# Recursion prevention: set before any imports that might trigger the agent
-import os
-os.environ["CLAUDE_INVOKED_BY"] = "memory_flush"
-
 import asyncio
 import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -33,6 +30,24 @@ def _setup_logging(log_file: Path) -> None:
 
 
 COMPILE_AFTER_HOUR = 18
+
+
+def _parse_plans_arg(argv: list[str]) -> list[str]:
+    """Extract the optional `--plans a.plan.md,b.plan.md` value from argv."""
+    if "--plans" in argv:
+        i = argv.index("--plans")
+        if i + 1 < len(argv):
+            return [p.strip() for p in argv[i + 1].split(",") if p.strip()]
+    return []
+
+
+def _plans_footer(plan_files: list[str]) -> str:
+    """A deterministic footer listing Cursor plan files referenced this session,
+    so the conversation-summary entry cross-links to the plan by exact filename."""
+    if not plan_files:
+        return ""
+    refs = ", ".join(f"`{name}`" for name in plan_files)
+    return f"\n\n**Cursor plan(s) referenced:** {refs}"
 
 
 def load_flush_state(state_file: Path) -> dict:
@@ -68,6 +83,12 @@ def append_to_daily_log(daily_dir: Path, content: str, section: str = "Session")
 
 
 async def run_flush(context: str, root: Path) -> str:
+    # Recursion prevention: mark this process (and any agent/CLI subprocess it
+    # spawns) as flush-invoked so lmc hooks fired during the flush no-op. Set
+    # here — before the provider imports/spawns the agent — rather than at
+    # import time, so importing this module for its helpers has no side effect.
+    os.environ["CLAUDE_INVOKED_BY"] = "memory_flush"
+
     from llm_memory.providers import get_provider
 
     prompt = f"""Review the conversation context below and respond with a concise summary
@@ -199,6 +220,7 @@ def main() -> None:
 
     context_file = Path(sys.argv[1])
     session_id = sys.argv[2]
+    plan_files = _parse_plans_arg(sys.argv)
 
     # Import config after setting up logging path
     from llm_memory.config import (
@@ -248,6 +270,7 @@ def main() -> None:
         logging.error("Result: %s", response)
         append_to_daily_log(DAILY_DIR, response, "Memory Flush")
     else:
+        response = response + _plans_footer(plan_files)
         logging.info("Result: saved to daily log (%d chars)", len(response))
         append_to_daily_log(DAILY_DIR, response, "Session")
 
