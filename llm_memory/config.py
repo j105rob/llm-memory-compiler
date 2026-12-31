@@ -66,6 +66,8 @@ TIMEZONE = _cfg.get("timezone", "America/Chicago")
 CONFIGURED_AGENT = _cfg.get("agent", "claude-code")
 API_PROVIDER = _cfg.get("api_provider", "claude-agent-sdk")
 MODEL = _cfg.get("model", "claude-sonnet-4-6")
+# Turns one compile may take. A large log updates many articles, and each edit needs a read first.
+COMPILE_MAX_TURNS = int(_cfg.get("compile_max_turns", 80))
 
 
 def lmc_cmd() -> list[str]:

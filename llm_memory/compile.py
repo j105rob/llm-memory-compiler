@@ -10,6 +10,7 @@ from pathlib import Path
 
 from llm_memory.config import (
     AGENTS_FILE,
+    COMPILE_MAX_TURNS,
     CONCEPTS_DIR,
     CONNECTIONS_DIR,
     DAILY_DIR,
@@ -20,6 +21,7 @@ from llm_memory.config import (
     STATE_DIR,
     now_iso,
 )
+from llm_memory.providers.base import RunIncomplete
 from llm_memory.utils import (
     file_hash,
     list_raw_files,
@@ -28,6 +30,38 @@ from llm_memory.utils import (
     read_wiki_index,
     save_state,
 )
+
+# Every prompt ends with these, so the model spends its turns on articles, not on refusals.
+FILE_RULES = """
+### Working with files:
+- Every path in this prompt is absolute. Always use absolute paths; never rely on the working directory.
+- Use only Read, Write, Edit, Glob and Grep. There is no shell.
+- Edit and Write refuse a file that has not been read in this session: Read an existing file first,
+  including knowledge/index.md and knowledge/log.md before changing them.
+- Read only the articles this source touches; the index lists every article with a summary.
+"""
+
+
+async def run_compiler(prompt: str, max_turns: int) -> tuple[float, bool]:
+    """Run one compile. Returns (cost, finished); an unfinished run is reported, not recorded."""
+    from llm_memory.providers import get_provider
+
+    try:
+        _, cost = await get_provider().call(
+            prompt,
+            allowed_tools=["Read", "Write", "Edit", "Glob", "Grep"],
+            max_turns=max_turns,
+            cwd=str(KNOWLEDGE_DIR.parent),
+            use_code_preset=True,
+        )
+    except RunIncomplete as e:
+        print(f"  Incomplete: {e}. Not marked compiled; the next run compiles it again.")
+        return e.cost, False
+    except Exception as e:
+        print(f"  Error: {e}")
+        return 0.0, False
+    print(f"  Cost: ${cost:.4f}")
+    return cost, True
 
 
 COMPILE_LOCK_FILE = STATE_DIR / "compile.lock"
@@ -104,8 +138,6 @@ def release_compile_lock() -> None:
 
 async def compile_daily_log(log_path: Path, state: dict) -> float:
     """Compile a single daily log into knowledge articles. Returns API cost."""
-    from llm_memory.providers import get_provider
-
     # Ensure the article category directories exist so the compiler can write
     # into any of them (qa/ and plans/ in particular are often absent on
     # older projects).
@@ -115,18 +147,6 @@ async def compile_daily_log(log_path: Path, state: dict) -> float:
     log_content = log_path.read_text(encoding="utf-8")
     schema = AGENTS_FILE.read_text(encoding="utf-8")
     wiki_index = read_wiki_index()
-
-    existing_articles_context = ""
-    existing = {}
-    for article_path in list_wiki_articles():
-        rel = article_path.relative_to(KNOWLEDGE_DIR)
-        existing[str(rel)] = article_path.read_text(encoding="utf-8")
-
-    if existing:
-        parts = []
-        for rel_path, content in existing.items():
-            parts.append(f"### {rel_path}\n```markdown\n{content}\n```")
-        existing_articles_context = "\n\n".join(parts)
 
     timestamp = now_iso()
 
@@ -143,7 +163,8 @@ and extract knowledge into structured wiki articles.
 
 ## Existing Wiki Articles
 
-{existing_articles_context if existing_articles_context else "(No existing articles yet)"}
+The index above lists every article under {KNOWLEDGE_DIR}. Read an article before updating it;
+leave unrelated articles unread.
 
 ## Daily Log to Compile
 
@@ -223,7 +244,7 @@ Read the daily log above and compile it into wiki articles following the schema 
 - Write Plan articles to: {PLANS_DIR}
 - Update index at: {KNOWLEDGE_DIR / 'index.md'}
 - Append log at: {KNOWLEDGE_DIR / 'log.md'}
-
+{FILE_RULES}
 ### Quality standards:
 - Every article must have complete YAML frontmatter
 - Every article must link to at least 2 other articles via [[wikilinks]]
@@ -233,21 +254,9 @@ Read the daily log above and compile it into wiki articles following the schema 
 - Sources section should cite the daily log with specific claims extracted
 """
 
-    cost = 0.0
-    provider = get_provider()
-
-    try:
-        _, cost = await provider.call(
-            prompt,
-            allowed_tools=["Read", "Write", "Edit", "Glob", "Grep"],
-            max_turns=30,
-            cwd=str(ROOT_DIR),
-            use_code_preset=True,
-        )
-        print(f"  Cost: ${cost:.4f}")
-    except Exception as e:
-        print(f"  Error: {e}")
-        return 0.0
+    cost, finished = await run_compiler(prompt, COMPILE_MAX_TURNS)
+    if not finished:
+        return cost
 
     state.setdefault("ingested", {})[log_path.name] = {
         "hash": file_hash(log_path),
@@ -265,7 +274,6 @@ CONSTITUTION_PATH = Path(".specify") / "memory" / "constitution.md"
 
 async def compile_constitution(constitution_file: Path, state: dict) -> float:
     """Compile .specify/memory/constitution.md into a foundational knowledge article."""
-    from llm_memory.providers import get_provider
 
     schema = AGENTS_FILE.read_text(encoding="utf-8")
     wiki_index = read_wiki_index()
@@ -316,7 +324,7 @@ Extract the core principles and decisions from this constitution into one or mor
 - Write connection articles to: {CONNECTIONS_DIR}
 - Update index at: {KNOWLEDGE_DIR / 'index.md'}
 - Append log at: {KNOWLEDGE_DIR / 'log.md'}
-
+{FILE_RULES}
 ### Quality standards:
 - Complete YAML frontmatter on every article
 - At least 3 bullet points in Key Points
@@ -324,21 +332,9 @@ Extract the core principles and decisions from this constitution into one or mor
 - Sources section must cite {source_ref}
 """
 
-    cost = 0.0
-    provider = get_provider()
-
-    try:
-        _, cost = await provider.call(
-            prompt,
-            allowed_tools=["Read", "Write", "Edit", "Glob", "Grep"],
-            max_turns=20,
-            cwd=str(ROOT_DIR),
-            use_code_preset=True,
-        )
-        print(f"  Cost: ${cost:.4f}")
-    except Exception as e:
-        print(f"  Error: {e}")
-        return 0.0
+    cost, finished = await run_compiler(prompt, COMPILE_MAX_TURNS)
+    if not finished:
+        return cost
 
     state["constitution"] = {
         "hash": file_hash(constitution_file),
@@ -364,7 +360,6 @@ def _spec_hash(feature_dir: Path) -> str:
 
 async def compile_spec(feature_dir: Path, state: dict) -> float:
     """Compile a Speckit feature directory into knowledge articles. Returns API cost."""
-    from llm_memory.providers import get_provider
 
     schema = AGENTS_FILE.read_text(encoding="utf-8")
     wiki_index = read_wiki_index()
@@ -442,7 +437,7 @@ article at `{KNOWLEDGE_DIR}/<path>` before deciding to create a new one or updat
 - Write connection articles to: {CONNECTIONS_DIR}
 - Update index at: {KNOWLEDGE_DIR / 'index.md'}
 - Append log at: {KNOWLEDGE_DIR / 'log.md'}
-
+{FILE_RULES}
 ### Quality standards:
 - Every article must have complete YAML frontmatter
 - Every article must link to at least 2 other articles via [[wikilinks]]
@@ -452,21 +447,9 @@ article at `{KNOWLEDGE_DIR}/<path>` before deciding to create a new one or updat
 - Sources section should cite the spec with the specific decision or pattern extracted
 """
 
-    cost = 0.0
-    provider = get_provider()
-
-    try:
-        _, cost = await provider.call(
-            prompt,
-            allowed_tools=["Read", "Write", "Edit", "Glob", "Grep"],
-            max_turns=30,
-            cwd=str(ROOT_DIR),
-            use_code_preset=True,
-        )
-        print(f"  Cost: ${cost:.4f}")
-    except Exception as e:
-        print(f"  Error: {e}")
-        return 0.0
+    cost, finished = await run_compiler(prompt, COMPILE_MAX_TURNS)
+    if not finished:
+        return cost
 
     state.setdefault("specs", {})[feature_dir.name] = {
         "hash": _spec_hash(feature_dir),
@@ -480,6 +463,8 @@ article at `{KNOWLEDGE_DIR}/<path>` before deciding to create a new one or updat
 
 
 def main() -> None:
+    # compile.log is a file: without line buffering stdout lands after stderr, out of order.
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description="Compile daily logs into knowledge articles")
     parser.add_argument("--all", action="store_true", help="Force recompile all logs and specs")
     parser.add_argument("--file", type=str, help="Compile a specific daily log file")
@@ -564,6 +549,7 @@ def main() -> None:
         return
 
     total_cost = 0.0
+    print(f"\n=== lmc compile started {now_iso()} ===")
 
     try:
         if constitution_file:
@@ -587,7 +573,7 @@ def main() -> None:
         release_compile_lock()
 
     articles = list_wiki_articles()
-    print(f"\nCompilation complete. Total cost: ${total_cost:.2f}")
+    print(f"\nCompilation complete at {now_iso()}. Total cost: ${total_cost:.2f}")
     print(f"Knowledge base: {len(articles)} articles")
 
 

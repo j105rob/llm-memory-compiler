@@ -115,3 +115,56 @@ class TestCompilePrompt:
         asyncio.run(compile_mod.compile_daily_log(log, {}))
 
         assert qa_dir.is_dir()
+
+
+def _isolate(compile_mod, tmp_path, monkeypatch, saved):
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("# schema\n", encoding="utf-8")
+    knowledge = tmp_path / "knowledge"
+    monkeypatch.setattr(compile_mod, "AGENTS_FILE", agents)
+    monkeypatch.setattr(compile_mod, "KNOWLEDGE_DIR", knowledge)
+    for name in ("QA_DIR", "PLANS_DIR", "CONCEPTS_DIR", "CONNECTIONS_DIR"):
+        monkeypatch.setattr(compile_mod, name, knowledge / name.lower().removesuffix("_dir"))
+    monkeypatch.setattr(compile_mod, "read_wiki_index", lambda: "IDX")
+    monkeypatch.setattr(compile_mod, "save_state", lambda state: saved.append(dict(state)))
+    monkeypatch.setattr(compile_mod, "file_hash", lambda path: "deadbeef")
+    log = tmp_path / "2026-07-17.md"
+    log.write_text("# Daily Log\n", encoding="utf-8")
+    return log
+
+
+class TestCompileRun:
+    def test_prompt_carries_the_index_not_every_article(self, tmp_path, monkeypatch):
+        saved: list = []
+        log = _isolate(compile_mod, tmp_path, monkeypatch, saved)
+        article = tmp_path / "knowledge" / "concepts" / "big.md"
+        article.parent.mkdir(parents=True)
+        article.write_text("UNIQUE-ARTICLE-BODY", encoding="utf-8")
+        monkeypatch.setattr(compile_mod, "list_wiki_articles", lambda: [article])
+        fake = _CapturingProvider()
+        monkeypatch.setattr(providers_mod, "get_provider", lambda: fake)
+
+        asyncio.run(compile_mod.compile_daily_log(log, {}))
+
+        assert "UNIQUE-ARTICLE-BODY" not in fake.prompt
+        assert "IDX" in fake.prompt
+        assert "Always use absolute paths" in fake.prompt
+        assert "There is no shell" in fake.prompt
+
+    def test_an_unfinished_run_counts_its_cost_but_is_not_recorded(self, tmp_path, monkeypatch, capsys):
+        from llm_memory.providers.base import RunIncomplete
+
+        saved: list = []
+        log = _isolate(compile_mod, tmp_path, monkeypatch, saved)
+
+        class _StopsAtLimit:
+            async def call(self, prompt, *, allowed_tools, max_turns, cwd, use_code_preset=False):
+                raise RunIncomplete("error_max_turns", turns=max_turns, cost=6.25)
+
+        monkeypatch.setattr(providers_mod, "get_provider", lambda: _StopsAtLimit())
+
+        cost = asyncio.run(compile_mod.compile_daily_log(log, {}))
+
+        assert cost == 6.25
+        assert saved == []
+        assert "Incomplete: stopped before finishing: error_max_turns" in capsys.readouterr().out

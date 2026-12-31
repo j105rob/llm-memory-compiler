@@ -1,6 +1,6 @@
 """LLM provider wrapping the claude-agent-sdk."""
 
-from llm_memory.providers.base import LLMProvider
+from llm_memory.providers.base import LLMProvider, RunIncomplete
 
 
 class ClaudeAgentProvider(LLMProvider):
@@ -40,9 +40,12 @@ class ClaudeAgentProvider(LLMProvider):
         if use_code_preset:
             opts["system_prompt"] = {"type": "preset", "preset": "claude_code"}
             opts["permission_mode"] = "acceptEdits"
+            # File work needs no shell; a refused shell command only burns a turn.
+            opts["disallowed_tools"] = ["Bash"]
 
         text = ""
         cost = 0.0
+        result: ResultMessage | None = None
 
         try:
             async for message in query(prompt=prompt, options=ClaudeAgentOptions(**opts)):
@@ -51,12 +54,20 @@ class ClaudeAgentProvider(LLMProvider):
                         if isinstance(block, TextBlock):
                             text += block.text
                 elif isinstance(message, ResultMessage):
+                    result = message
                     cost = message.total_cost_usd or 0.0
         except Exception as e:
+            # The CLI reports why it stopped, such as error_max_turns, in its result
+            # message and then exits 1, which the SDK turns into an opaque failure.
+            if result is not None and result.is_error:
+                raise RunIncomplete(result.subtype, turns=result.num_turns, cost=cost) from e
             captured = "\n".join(stderr_lines).strip()
             if captured:
                 # Keep the last ~2000 chars of stderr — enough to see the real cause.
                 raise RuntimeError(f"{e}\nCLI stderr:\n{captured[-2000:]}") from e
             raise
+
+        if result is not None and result.is_error:
+            raise RunIncomplete(result.subtype, turns=result.num_turns, cost=cost)
 
         return text, cost

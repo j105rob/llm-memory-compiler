@@ -690,3 +690,7 @@ At ~2,000+ articles, the index becomes too large for the context window. Add hyb
 ### Changing the Compile Hour
 
 `COMPILE_AFTER_HOUR = 18` in `llm_memory/flush.py`. Set to any hour (0–23) in local time.
+
+### Changing the Compile Turn Limit
+
+One compile may take `compile_max_turns` model turns (default 80) — set it in `.llm-memory/config.json`. A run that reaches the limit is logged as `Incomplete` with its reason, turns and cost, is not marked compiled, and is compiled again on the next run. The compile prompt carries the index, not every article; the model reads the articles it updates, and has no shell.

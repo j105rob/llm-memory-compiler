@@ -3,6 +3,16 @@
 from abc import ABC, abstractmethod
 
 
+class RunIncomplete(RuntimeError):
+    """The model stopped before finishing, such as at its turn limit. Its cost was still spent."""
+
+    def __init__(self, reason: str, *, turns: int, cost: float):
+        super().__init__(f"stopped before finishing: {reason} after {turns} turns (${cost:.4f} spent)")
+        self.reason = reason
+        self.turns = turns
+        self.cost = cost
+
+
 class LLMProvider(ABC):
     @abstractmethod
     async def call(
